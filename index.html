@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Repos recientes</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1117);--ink:light-dark(#1f2328,#e6edf3);--mute:light-dark(#59636e,#9198a1);--line:light-dark(#d1d9e0,#30363d);--panel:light-dark(#f6f8fa,#161b22);--acc:light-dark(#0969da,#4493f8);--new:light-dark(#1a7f37,#3fb950)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:28px max(4vw,16px) 60px}
+h1{font-size:32px;line-height:1.1;margin:0 0 6px;letter-spacing:-.02em}
+.sub{color:var(--mute);margin:0 0 20px}
+form{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+input,select,button{font:inherit;font-size:16px;padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{background:var(--acc);color:#fff;border-color:var(--acc);cursor:pointer;font-weight:600}
+button.ghost{background:var(--bg);color:var(--ink);border-color:var(--line);font-weight:500}
+button:disabled{opacity:.5;cursor:default}
+.opts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:16px;align-items:center;font-size:14px;color:var(--mute)}
+.opts label{display:flex;gap:6px;align-items:center}
+.opts select,.opts input[type=number],.opts #lang{font-size:14px;padding:6px 10px}
+.opts input[type=password]{width:220px;font-size:14px;padding:6px 10px}
+#status{font-size:14px;color:var(--mute);margin:14px 0 6px;min-height:21px}
+#status.err{color:#d1242f}
+ol{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;padding:12px 4px;border-bottom:1px solid var(--line)}
+li.fresh{background:color-mix(in srgb,var(--new) 10%,transparent)}
+li a{color:var(--acc);font-weight:600;text-decoration:none;overflow-wrap:anywhere}
+li a:hover{text-decoration:underline}
+.when{text-align:right;white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums}
+.when small{display:block;color:var(--mute);font-size:13px}
+.desc{grid-column:1/-1;color:var(--mute);font-size:14px;overflow-wrap:anywhere}
+.meta{grid-column:1/-1;font-size:13px;color:var(--mute)}
+#prog{height:8px;background:var(--panel);border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:12px 0 0}
+#bar{height:100%;width:0;background:var(--acc);transition:width .3s}
+.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#count{font-weight:600;font-variant-numeric:tabular-nums}
+.more{display:flex;justify-content:center;margin-top:16px}
+@media(max-width:600px){form{grid-template-columns:1fr 1fr}#q{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Repos recientes de GitHub</h1>
+  <p class="sub">Busca un tema y ve los repositorios ordenados por fecha de creación, el más nuevo arriba.</p>
+  <form id="f">
+    <input id="q" placeholder="Tema, p. ej. Project Zomboid (vacío = todos)" value="Project Zomboid">
+    <select id="span" title="Desde cuándo">
+      <option value="600">Últimos 10 min</option>
+      <option value="3600">Última hora</option>
+      <option value="86400">Último día</option>
+      <option value="604800">Última semana</option>
+      <option value="2592000" selected>Último mes</option>
+      <option value="31536000">Último año</option>
+    </select>
+    <button id="go">Buscar</button>
+    <div class="opts">
+      <label>Ordenar <select id="sort">
+        <option value="new">Más nuevo primero</option>
+        <option value="old">Más viejo primero</option>
+        <option value="stars">Más estrellas</option>
+        <option value="forks">Más forks</option>
+        <option value="upd">Actualizado recientemente</option>
+      </select></label>
+      <label>Estrellas mín. <input type="number" id="minstars" min="0" value="0" style="width:80px"></label>
+      <label>Lenguaje <input id="lang" placeholder="cualquiera" style="width:130px"></label>
+      <label><input type="checkbox" id="live" checked> Revisar nuevos cada minuto</label>
+      <label>Token de GitHub (opcional, no se guarda) <input type="password" id="tok" placeholder="ghp_…" autocomplete="off"></label>
+    </div>
+  </form>
+  <div id="prog" hidden><div id="bar"></div></div>
+  <div class="row"><div id="status">Listo.</div><span id="count"></span><button class="ghost" id="stop" hidden>Detener</button></div>
+  <ol id="list"></ol>
+  <div class="more"><button class="ghost" id="older" hidden>Cargar más antiguos</button></div>
+</div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const list=$('list'),status=$('status');
+let repos=new Map(),query='',filt='',oldest=null,newest=null,timer=null,busy=false,stopped=false,lastFrom=null,lastReq=0,fails=0,pollEvery=60000,lastActive=Date.now();
+['pointerdown','keydown','scroll'].forEach(ev=>addEventListener(ev,()=>{lastActive=Date.now()},{passive:true}));
+try{localStorage.removeItem('gh_tok')}catch(e){} // el token nunca se guarda: vive solo en esta pestaña
+const MAX=1000; // tope de repos por búsqueda, para no cargar de más a GitHub
+const cache=new Map(); // respuestas recientes, para no repetir la misma consulta
+
+const iso=d=>new Date(Math.floor(d/1000)*1000).toISOString().replace('.000Z','Z');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function say(t,err){status.textContent=t;status.className=err?'err':''}
+function progress(p,found,total){
+  $('prog').hidden=p==null;$('bar').style.width=Math.round((p||0)*100)+'%';
+  $('count').textContent=found==null?'':(total!=null?`${found} de ${total} repos`:`${found} repos`);
+}
+
+// Una consulta a la búsqueda de GitHub. Si hay límite, devuelve {wait} con los segundos a esperar.
+async function search(start,end){
+  const q=(query?query+' ':'')+filt+`created:${iso(start)}..${iso(end)}`;
+  const url='https://api.github.com/search/repositories?per_page=100&sort=updated&q='+encodeURIComponent(q);
+  const hit=cache.get(url);
+  if(hit&&Date.now()-hit.t<300000) return hit.r;
+  const h={};
+  const t=$('tok').value.trim(); if(t) h.Authorization='Bearer '+t;
+  // Ritmo propio: sin token 1 consulta cada 7 s (GitHub permite 10/min), con token cada 2.5 s (permite 30/min)
+  const gap=t?2500:7000,w=lastReq+gap-Date.now();
+  if(w>0) await sleep(w);
+  if(stopped&&busy) return {total:0,items:[]};
+  lastReq=Date.now();
+  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),15000);
+  let r;
+  try{r=await fetch(url,{headers:h,signal:ac.signal})}
+  catch(e){clearTimeout(to);if(e.name==='AbortError')throw Object.assign(new Error('GitHub no respondió en 15 segundos.'),{retry:true});throw Object.assign(new Error('No se pudo conectar con GitHub. Ábrela en Chrome, Edge o Firefox y revisa tu conexión o que ninguna extensión bloquee api.github.com.'),{retry:true})}
+  clearTimeout(to);
+  if(r.status===403||r.status===429){
+    const reset=r.headers.get('x-ratelimit-reset'),ra=r.headers.get('retry-after');
+    const rem=r.headers.get('x-ratelimit-remaining');
+    // retry-after o reinicio del límite si GitHub los da; si no (límite secundario), backoff exponencial desde 60 s
+    return {wait:ra?+ra:(reset&&rem==='0')?Math.max(2,Math.ceil(reset-Date.now()/1000)+1):Math.min(900,60*2**fails++)};
+  }
+  if(r.status===401) throw new Error('El token no es válido. Bórralo o pon otro.');
+  if(!r.ok) throw Object.assign(new Error('Error de GitHub: '+r.status),{retry:r.status>=500});
+  fails=0;
+  const j=await r.json();
+  const out={total:j.total_count,items:j.items.map(x=>({id:x.id,full_name:x.full_name,html_url:x.html_url,description:x.description,language:x.language,stargazers_count:x.stargazers_count,forks_count:x.forks_count,created_at:x.created_at,pushed_at:x.pushed_at,updated_at:x.updated_at}))};
+  if(end<Date.now()-300000) cache.set(url,{t:Date.now(),r:out});
+  if(cache.size>200) cache.delete(cache.keys().next().value);
+  return out;
+}
+
+// Llama a search y, si GitHub pide esperar, muestra la cuenta atrás y vuelve a intentar.
+async function searchWait(start,end,label){
+  for(let tries=0;;){
+    let r;
+    try{r=await search(start,end)}
+    catch(e){
+      // backoff exponencial: 5, 10, 20, 40, 80 s; después se rinde
+      if(!e.retry||++tries>5) throw e;
+      r={wait:5*2**(tries-1),why:e.message};
+    }
+    if(!r.wait) return r;
+    for(let s=r.wait;s>0;s--){
+      if(stopped) return null;
+      say(r.why?`${r.why} Reintento en ${s} s…`:`${label} · GitHub pide esperar ${s} s (límite de búsquedas; con un token es más rápido)`);
+      await sleep(1000);
+    }
+  }
+}
+
+// Recorre de "to" hacia atrás hasta "from" en tramos de máx. 100 repos, mostrando cada tramo al llegar.
+async function crawl(from,to){
+  let cursor=to,step=to-from,total=null,before=repos.size;
+  let capped=false;
+  while(cursor>from&&!stopped){
+    if(repos.size-before>=MAX){capped=true;break}
+    const a=Math.max(from,cursor-step);
+    const p=(to-cursor)/(to-from);
+    progress(p,repos.size-before,total);
+    const label=`Buscando · revisado hasta ${new Date(cursor).toLocaleString()}`;
+    say(label+'…');
+    const r=await searchWait(a,cursor,label);
+    if(!r) break;
+    if(total==null&&a===from) total=r.total; // la primera consulta abarca todo: da el total exacto
+    if(add(r.items)) render();
+    progress(p,repos.size-before,total);
+    if(r.total>100&&step>60000){step=Math.max(60000,Math.floor(step*85/r.total));continue}
+    cursor=a;oldest=a;
+    if(r.total<40) step=Math.floor(step*1.6);
+  }
+  progress(stopped?(to-cursor)/(to-from):1,repos.size-before,total);
+  return {found:repos.size-before,total,done:cursor<=from,capped};
+}
+
+function add(items,fresh){
+  let n=0;
+  for(const it of items){ if(!repos.has(it.id)){repos.set(it.id,{...it,fresh:!!fresh});n++} }
+  return n;
+}
+function ago(ms){const s=(Date.now()-ms)/1000;if(s<60)return 'hace '+Math.max(0,Math.round(s))+' s';if(s<3600)return 'hace '+Math.round(s/60)+' min';if(s<86400)return 'hace '+Math.round(s/3600)+' h';return 'hace '+Math.round(s/86400)+' d'}
+function render(){
+  const t=x=>new Date(x).getTime(),k=$('sort').value;
+  const by={new:(a,b)=>t(b.created_at)-t(a.created_at),old:(a,b)=>t(a.created_at)-t(b.created_at),
+    stars:(a,b)=>b.stargazers_count-a.stargazers_count||t(b.created_at)-t(a.created_at),
+    forks:(a,b)=>b.forks_count-a.forks_count||t(b.created_at)-t(a.created_at),
+    upd:(a,b)=>t(b.pushed_at||b.updated_at)-t(a.pushed_at||a.updated_at)}[k];
+  const arr=[...repos.values()].sort(by);
+  list.innerHTML=arr.map(r=>{
+    const c=new Date(r.created_at);
+    return `<li class="${r.fresh?'fresh':''}"><a href="${esc(r.html_url)}" target="_blank" rel="noopener">${esc(r.full_name)}</a>
+      <div class="when">${ago(c)}<small>${esc(c.toLocaleString())}</small></div>
+      ${r.description?`<div class="desc">${esc(r.description)}</div>`:''}
+      <div class="meta">${esc(r.language||'—')} · ★ ${r.stargazers_count} · forks ${r.forks_count}</div></li>`}).join('');
+}
+
+async function run(fn){
+  if(busy) return; busy=true;stopped=false;
+  $('go').disabled=true;$('older').disabled=true;$('stop').hidden=false;
+  try{await fn()}catch(err){say(err.message,true)}
+  busy=false;$('go').disabled=false;$('older').disabled=false;$('stop').hidden=true;
+}
+
+function start(e){
+  e&&e.preventDefault();
+  run(async()=>{
+    query=$('q').value.trim();
+    const ms=+$('minstars').value||0,lg=$('lang').value.trim();
+    filt=(ms>0?`stars:>=${ms} `:'')+(lg?`language:"${lg.replace(/"/g,'')}" `:'');
+    repos=new Map();list.innerHTML='';
+    const now=Date.now();newest=now;oldest=now;pollEvery=60000;
+    const from=now-$('span').value*1000;
+    const r=await crawl(from,now);lastFrom=r.done?null:from;
+    say((stopped?'Detenido. ':r.capped?`Tope de ${MAX} alcanzado. Usa "Cargar más antiguos" para seguir. `:'Listo. ')+`${repos.size} repos desde ${new Date(oldest).toLocaleString()}`);
+    $('older').hidden=false;schedule();
+  });
+}
+function older(){
+  run(async()=>{
+    const from=lastFrom!=null&&lastFrom<oldest?lastFrom:oldest-$('span').value*1000;
+    const r=await crawl(from,oldest-1000);lastFrom=r.done?null:from;
+    say((stopped?'Detenido. ':r.capped?`Tope de ${MAX} alcanzado. `:'Listo. ')+`+${r.found} · ${repos.size} repos desde ${new Date(oldest).toLocaleString()}`);
+  });
+}
+// Revisión de nuevos: empieza cada 1 min y se espacia hasta 10 min si no hay nada nuevo.
+// Se pausa con la pestaña oculta y tras 30 min sin que nadie toque la página.
+async function checkNew(){
+  timer=null;
+  if(!$('live').checked||newest==null) return;
+  if(Date.now()-lastActive>1800000){say('Revisión automática en pausa por inactividad. Mueve el ratón o toca la página para reanudarla.');return}
+  if(busy||document.hidden){schedule();return}
+  busy=true;
+  try{
+    const now=Date.now();
+    const r=await search(newest-120000,now); // margen de 2 min por el retraso del índice
+    if(r.wait){pollEvery=Math.max(pollEvery,r.wait*1000)}
+    else{
+      for(const v of repos.values()) v.fresh=false;
+      const n=add(r.items,true);newest=now;render();
+      progress(null,repos.size,null);
+      pollEvery=n?60000:Math.min(600000,pollEvery*2);
+      say(`${n?n+' nuevos':'Sin nuevos'} · revisado ${new Date().toLocaleTimeString()} · próxima en ${Math.round(pollEvery/60000)} min`);
+    }
+  }catch(err){say(err.message,true);pollEvery=Math.min(600000,pollEvery*2)}
+  busy=false;schedule();
+}
+function schedule(){clearTimeout(timer);timer=$('live').checked&&newest!=null?setTimeout(checkNew,pollEvery):null}
+['pointerdown','keydown'].forEach(ev=>addEventListener(ev,()=>{if(!timer&&!busy&&newest!=null&&$('live').checked){pollEvery=60000;schedule()}},{passive:true}));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!timer&&newest!=null){schedule()}});
+
+$('f').addEventListener('submit',start);
+$('older').addEventListener('click',older);
+$('stop').addEventListener('click',()=>{stopped=true;say('Deteniendo…')});
+$('live').addEventListener('change',schedule);
+$('sort').addEventListener('change',render);
+// No busca sola al abrir: así un bot que solo carga la página no gasta consultas.
+say('Escribe un tema y pulsa Buscar.');
+}
+</script>
+</body>
+</html>
